@@ -380,9 +380,6 @@ def create_journal_entry(in_page, company, description, gl_date, rows,
     """
     if not rows:
         raise ValueError("分录没有可录入的数据行")
-    logger.info(
-        f"开始进行分录录入：公司 {company}，总帐日期 {gl_date}，共 {len(rows)} 行"
-    )
     home = in_page.get_by_title("主页")
     home.wait_for(state="visible", timeout=timeout)
     home.click()

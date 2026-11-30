@@ -114,8 +114,7 @@ def resolve_template(shared_path, short_name, explicit=None):
 
     for name in (
         f"企业所得税计算底稿 {short_name}.xlsx",
-        f"企业所得税计算 {short_name}.xlsx",
-        "企业所得税计算底稿.xlsx",
+        f"企业所得税 {short_name} 模板 .xlsx"
     ):
         candidate = shared_path / name
         if candidate.is_file():
@@ -366,13 +365,12 @@ class CITFlow:
 
             calc_sheet = self.get("分录工作表", "企业所得税计算底稿")
             if not self._journal_enabled():
-                logger.info("分录录入：配置为关闭，跳过 JDE 分录录入")
+                logger.info("分录录入开关：关闭，跳过 JDE 分录录入")
                 self.context.set("jde_journal_rows", 0)
                 self.context.set("cit_path", output)
                 self.context.set("cit_status", "completed")
-                logger.info(f"企业所得税流程完成：{output}（未录入分录）")
                 return
-            logger.info("分录录入：配置为开启，开始校验底稿分录数据")
+            logger.info("分录录入开关：开启")
             rows, description = journal_rows(output, calc_sheet)
             if not rows:
                 logger.info("本期计提金额为 0，计算底稿没有需要录入的 JDE 分录")
@@ -380,14 +378,9 @@ class CITFlow:
                 self.context.set("cit_path", output)
                 self.context.set("cit_status", "completed")
                 return
-            entry_company = self.get("分录公司", "")
-            logger.info(
-                f"开始录入 JDE 分录：公司 {entry_company}，"
-                f"总帐日期 {date.today():%Y-%m-%d}，共 {len(rows)} 行"
-            )
             batch = create_journal_entry(
                 self.context.get_browser("JDE").get_page(),
-                company=entry_company,
+                company=self.get("分录公司", ""),
                 description=description,
                 gl_date=format_jde_date(date.today(), "总帐日期"),
                 rows=rows,
@@ -412,17 +405,14 @@ class CITFlow:
             raise
 
     def _save_journal(self):
-        return _config_flag(self.get("分录保存"), False)
+        value = self.get("分录保存", False)
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "yes", "是")
+        return bool(value)
 
     def _journal_enabled(self):
-        """是否进行 JDE 分录录入；未配置时默认录入。"""
-        return _config_flag(self.get("分录录入"), True)
-
-
-def _config_flag(value, default):
-    """配置开关解析：空白视为用默认值，字符串按 True/1/yes/是 判定。"""
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return default
-    if isinstance(value, str):
-        return value.strip().lower() in ("true", "1", "yes", "是")
-    return bool(value)
+        """是否进行 JDE 分录录入；未配置或留空时默认录入。"""
+        value = self.get("分录录入", True)
+        if isinstance(value, str) and value.strip():
+            return value.strip().lower() not in ("false", "0", "no", "否")
+        return bool(value)
