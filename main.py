@@ -11,12 +11,12 @@ from config.config import SYSTEM_CONFIG_PATH, USER_CONFIG_PATH
 from init.init import initEnv
 from log.loggingConfig import logger
 from utils.helpers import format_time
-from utils.period_dialog import ask_accounting_period
+from utils.period_dialog import ask_run_options
 from workflows.cit_flow.main_task import CITMainTask
 
 
 def main():
-    """主函数：加载配置、输入会计期间、初始化环境并执行主任务。"""
+    """主函数：加载配置、输入运行参数（会计期间与运行模式）、初始化环境并执行主任务。"""
     flow_start_time = time.time()
 
     config_path = Path(USER_CONFIG_PATH)
@@ -32,12 +32,10 @@ def main():
         logger.error(f"配置文件不存在，请检查路径是否正确: {config_path}")
         raise Exception(f"配置文件不存在，请检查路径是否正确: {config_path}")
 
-    period = ask_accounting_period()
-    config.set("企业所得税配置.会计期间", period or "")
-    if period:
-        logger.info(f"本次运行会计期间：{period}（弹窗输入）")
-    else:
-        logger.info("未输入会计期间，按自然月运行")
+    period, mode = ask_run_options()
+    config.set("企业所得税配置.会计期间", period)
+    config.set("企业所得税配置.运行模式", mode)
+    logger.info(f"本次运行参数：会计期间 {period}，运行模式 {mode}")
 
     initEnv()
 

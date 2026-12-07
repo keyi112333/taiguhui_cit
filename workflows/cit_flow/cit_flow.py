@@ -20,6 +20,12 @@ from openpyxl.workbook.properties import CalcProperties
 from config.config_loader import ConfigError
 from log.loggingConfig import logger
 from utils.helpers import get_timestamp
+from utils.period_dialog import (
+    MODE_FULL,
+    MODE_JOURNAL_ONLY,
+    MODE_OUTPUT_ONLY,
+    RUN_MODES,
+)
 from web.JDE.jde_function import (
     create_journal_entry,
     download_income_statement,
@@ -320,23 +326,20 @@ class CITFlow:
         self.context.set("cit_status", "running")
         try:
             period_first = self.accounting_period()
-            shared_path = Path(self.get("输出目录") or self.config.get_path("output"))
-            if not shared_path.is_absolute():
-                shared_path = self.config.get_path("output") / shared_path
+            mode = self.run_mode()
+            logger.info(f"运行模式：{mode}")
+            if mode == MODE_JOURNAL_ONLY:
+                self._journal_only(period_first)
+                return
+
+            shared_path = self._shared_path()
 
             template = self.get("模板文件")
             if not template:
                 template = resolve_template(shared_path, self.get("公司") or "")
             template = self._resolve_relative(template, "input")
 
-            output = self.get("输出文件")
-            if output:
-                output = Path(output)
-            else:
-                output = build_output_path(
-                    shared_path, self.get("公司") or "", period_first,
-                    self.get("输出文件名"),
-                )
+            output = self._output_path(shared_path, period_first)
 
             previous = self.get("上期运行表")
             if previous:
@@ -355,41 +358,21 @@ class CITFlow:
             self.prepare_output(template, previous, output)
             self.update_workbook(output, r55_path, income_path, previous)
 
-            engine = str(self.get("重算引擎", "Excel.Application")).strip()
-            if engine.lower() == "openpyxl":
-                raise ConfigError(
-                    "企业所得税流程需要 Excel 重算以取得分录金额；"
-                    "重算引擎不能配置为 openpyxl"
-                )
+            engine = self._engine()
             recalculate_file(output, engine)
 
-            calc_sheet = self.get("分录工作表", "企业所得税计算底稿")
-            if not self._journal_enabled():
-                logger.info("分录录入开关：关闭，跳过 JDE 分录录入")
+            if not self._journal_enabled(mode):
+                logger.info(f"运行模式：{mode}，分录录入开关：关闭，跳过 JDE 分录录入")
                 self.context.set("jde_journal_rows", 0)
                 self.context.set("cit_path", output)
                 self.context.set("cit_status", "completed")
                 return
             logger.info("分录录入开关：开启")
-            rows, description = journal_rows(output, calc_sheet)
-            if not rows:
-                logger.info("本期计提金额为 0，计算底稿没有需要录入的 JDE 分录")
-                self.context.set("jde_journal_rows", 0)
+            batch = self._record_journal(output)
+            if batch is None:
                 self.context.set("cit_path", output)
                 self.context.set("cit_status", "completed")
                 return
-            batch = create_journal_entry(
-                self.context.get_browser("JDE").get_page(),
-                company=self.get("分录公司", ""),
-                description=description,
-                gl_date=format_jde_date(date.today(), "总帐日期"),
-                rows=rows,
-                discard=not self._save_journal(),
-            )
-            self.context.set("jde_journal_batch", batch)
-            self.context.set("jde_journal_rows", len(rows))
-            self.context.set("cit_path", output)
-            write_batch_number(output, calc_sheet, batch)
 
             # 回写批号用 openpyxl 保存会丢弃公式缓存；再重算一次，保证
             # 下月读取本期运行表时历史 profit 仍有数值。
@@ -404,14 +387,84 @@ class CITFlow:
             self.context.set("cit_status", "failed")
             raise
 
+    def _journal_only(self, period_first):
+        """只分录录入：直接读取本期运行表，不做报表导出与底稿更新。"""
+        output = self._output_path(self._shared_path(), period_first)
+        if not output.is_file():
+            raise ConfigError(
+                f"只分录录入未找到会计期间 {period_first:%Y%m} 的运行表：{output}"
+            )
+        logger.info(f"只分录录入：读取本期运行表 {output}")
+        self.context.set("cit_path", output)
+        engine = self._engine()
+        batch = self._record_journal(output)
+        if batch is not None:
+            recalculate_file(output, engine)
+            logger.info(f"只分录录入完成：{output}（批号 {batch}）")
+        self.context.set("cit_status", "completed")
+
+    def _record_journal(self, output):
+        """读取底稿分录并录入 JDE、回写批号；无分录行时返回 None。"""
+        calc_sheet = self.get("分录工作表", "企业所得税计算底稿")
+        rows, description = journal_rows(output, calc_sheet)
+        if not rows:
+            logger.info("本期计提金额为 0，计算底稿没有需要录入的 JDE 分录")
+            self.context.set("jde_journal_rows", 0)
+            return None
+        batch = create_journal_entry(
+            self.context.get_browser("JDE").get_page(),
+            company=self.get("分录公司", ""),
+            description=description,
+            gl_date=format_jde_date(date.today(), "总帐日期"),
+            rows=rows,
+            discard=not self._save_journal(),
+        )
+        self.context.set("jde_journal_batch", batch)
+        self.context.set("jde_journal_rows", len(rows))
+        write_batch_number(output, calc_sheet, batch)
+        return batch
+
+    def _shared_path(self):
+        shared_path = Path(self.get("输出目录") or self.config.get_path("output"))
+        if not shared_path.is_absolute():
+            shared_path = self.config.get_path("output") / shared_path
+        return shared_path
+
+    def _output_path(self, shared_path, period_first):
+        output = self.get("输出文件")
+        if output:
+            return Path(output)
+        return build_output_path(
+            shared_path, self.get("公司") or "", period_first,
+            self.get("输出文件名"),
+        )
+
+    def _engine(self):
+        engine = str(self.get("重算引擎", "Excel.Application")).strip()
+        if engine.lower() == "openpyxl":
+            raise ConfigError(
+                "企业所得税流程需要 Excel 重算以取得分录金额；"
+                "重算引擎不能配置为 openpyxl"
+            )
+        return engine
+
+    def run_mode(self):
+        """弹窗选择的运行模式；未配置或非法时按完整运行。"""
+        mode = str(self.get("运行模式") or "").strip()
+        return mode if mode in RUN_MODES else MODE_FULL
+
     def _save_journal(self):
         value = self.get("分录保存", False)
         if isinstance(value, str):
             return value.strip().lower() in ("true", "1", "yes", "是")
         return bool(value)
 
-    def _journal_enabled(self):
-        """是否进行 JDE 分录录入；未配置或留空时默认录入。"""
+    def _journal_enabled(self, mode):
+        """是否进行 JDE 分录录入；弹窗运行模式优先于配置的分录录入开关。"""
+        if mode == MODE_OUTPUT_ONLY:
+            return False
+        if mode == MODE_JOURNAL_ONLY:
+            return True
         value = self.get("分录录入", True)
         if isinstance(value, str) and value.strip():
             return value.strip().lower() not in ("false", "0", "no", "否")

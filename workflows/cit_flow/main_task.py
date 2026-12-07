@@ -9,6 +9,7 @@ from core.task_base import TaskBase
 from log.loggingConfig import logger
 from utils.credentials import CredentialNotFoundError, read_windows_credential
 from utils.helpers import get_timestamp
+from utils.period_dialog import MODE_FULL, MODE_JOURNAL_ONLY
 from web.browser import BrowserManager
 from workflows.cit_flow.cit_flow import (
     build_output_path,
@@ -200,10 +201,6 @@ class CITMainTask(TaskBase):
         if not shared_path.is_dir():
             raise ConfigError(f"共享盘路径不存在：{shared_path}")
 
-        template = resolve_template(
-            shared_path, short_name, config.get("企业所得税配置.模板文件")
-        )
-
         try:
             username, _ = read_windows_credential(values["window凭据"])
         except CredentialNotFoundError:
@@ -231,18 +228,28 @@ class CITMainTask(TaskBase):
                 config.get("企业所得税配置.输出文件名"),
             )
 
-        previous = config.get("企业所得税配置.上期运行表")
-        if previous:
-            previous = Path(previous)
-            if not previous.is_absolute():
-                previous = shared_path / previous
+        mode = str(config.get("企业所得税配置.运行模式") or "").strip() or MODE_FULL
+        if mode == MODE_JOURNAL_ONLY:
+            if not output.is_file():
+                raise ConfigError(f"只分录录入未找到本期运行表：{output}")
+            logger.info(f"只分录录入：使用本期运行表 {output}")
+            template = None
+            previous = None
         else:
-            previous = find_previous_run(shared_path, output, short_name, first_day)
+            template = resolve_template(
+                shared_path, short_name, config.get("企业所得税配置.模板文件")
+            )
+            previous = config.get("企业所得税配置.上期运行表")
+            if previous:
+                previous = Path(previous)
+                if not previous.is_absolute():
+                    previous = shared_path / previous
+            else:
+                previous = find_previous_run(shared_path, output, short_name, first_day)
 
         overrides = {
             "JDE配置.jde_credential_name": values["window凭据"],
             "企业所得税配置.公司": short_name,
-            "企业所得税配置.模板文件": str(template),
             "企业所得税配置.输出目录": str(shared_path),
             "企业所得税配置.输出文件": str(output),
             "企业所得税配置.上期运行表": str(previous) if previous else "",
@@ -252,11 +259,13 @@ class CITMainTask(TaskBase):
             "企业所得税配置.R55GL1005文件": str(data_dir / f"R55GL1005_{stamp}.xlsx"),
             "企业所得税配置.利润表文件": str(data_dir / f"利润表_{stamp}.xlsx"),
         }
+        if template:
+            overrides["企业所得税配置.模板文件"] = str(template)
         for key, value in overrides.items():
             config.set(key, value)
         logger.info(
             f"运行参数：凭据={values['window凭据']} 账号={values['凭据账号']} "
-            f"公司={company} 共享盘={shared_path} 数据源={data_dir} "
+            f"运行模式={mode} 公司={company} 共享盘={shared_path} 数据源={data_dir} "
             f"本期运行表={output} 上期运行表={previous or '无'}"
         )
         return {
