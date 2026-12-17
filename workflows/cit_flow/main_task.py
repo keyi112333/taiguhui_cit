@@ -283,7 +283,11 @@ class CITMainTask(TaskBase):
     def run_one(self, run, info=None):
         info = info or self.prepare(run)
         config = self.context.config
-        browser = BrowserManager(headless=read_headless(config.get("JDE配置.headless", False)))
+        browser_type = str(config.get("JDE配置.browser_type") or "chrome").strip().lower()
+        browser = BrowserManager(
+            headless=read_headless(config.get("JDE配置.headless", False)),
+            browser_type=browser_type,
+        )
         self.context.set_browser("JDE", browser)
         try:
             browser.start()

@@ -23,7 +23,7 @@ class BrowserManager:
         self.browser = None
         self.page = None
         self.headless = headless
-        self.browser_type = browser_type
+        self.browser_type = str(browser_type or "chromium").strip().lower()
 
     def start(self) -> bool:
         if not HAS_PLAYWRIGHT:
@@ -36,6 +36,11 @@ class BrowserManager:
             self.browser = self.playwright.firefox.launch(headless=self.headless)
         elif self.browser_type == "webkit":
             self.browser = self.playwright.webkit.launch(headless=self.headless)
+        elif self.browser_type in ("chrome", "msedge"):
+            # 使用本机已安装的 Chrome / Edge（Playwright channel）。
+            self.browser = self.playwright.chromium.launch(
+                headless=self.headless, channel=self.browser_type
+            )
         else:
             self.browser = self.playwright.chromium.launch(headless=self.headless)
 

@@ -22,7 +22,8 @@ def record(credential_name=None):
     context = TaskContext()
     context.config = config
     # Inspector 录制需要有界面浏览器，不使用业务配置中的 headless。
-    browser = BrowserManager(headless=False)
+    browser_type = str(config.get("JDE配置.browser_type") or "chrome").strip().lower()
+    browser = BrowserManager(headless=False, browser_type=browser_type)
     context.set_browser("JDE", browser)
     try:
         browser.start()
