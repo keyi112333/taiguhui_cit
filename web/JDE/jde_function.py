@@ -32,7 +32,7 @@ JOB_DONE_KEYWORDS = ("完成", "Done")
 JOB_FAILED_KEYWORDS = ("错误", "失败", "Error")
 JOB_STATUS_POLL_SECONDS = 120
 JOB_STATUS_POLL_INTERVAL_SECONDS = 5
-# 重新查询作业列表后，识别到“完成”行先等待再点击下载，避免点到刷新前的旧链接。
+# 刷新后识别到作业完成行，等待 1 秒再点击下载。
 JOB_DONE_CLICK_DELAY_SECONDS = 1
 
 # 利润表（Profit & Loss (Yearly)）默认参数，可由配置覆盖。
@@ -527,10 +527,6 @@ def _click_and_collect_download(in_page, link, timeout):
         watch(page)
     context.on("page", watch)
     try:
-        try:
-            link.scroll_into_view_if_needed(timeout=min(timeout, 5000))
-        except Exception:
-            pass
         link.click(timeout=timeout)
         deadline = time.monotonic() + timeout / 1000
         while not collected:
@@ -551,100 +547,20 @@ def _close_pages_opened_after(context, existing_pages):
             page.close()
 
 
+def _row_text(link):
+    try:
+        return " ".join(
+            link.locator("xpath=ancestor::tr[1]").inner_text(timeout=1000).split()
+        )
+    except Exception:
+        return ""
+
+
 def _job_number(row_text):
     match = re.search(r"R55\w*\s+(\d{5,10})\b", row_text)
     if match is None:
         match = re.search(r"\b(\d{5,10})\b", row_text)
     return match.group(1) if match else None
-
-
-def _visible_job_rows(frame, job_name):
-    """返回当前网格中可见且包含指定作业名的行 (row, row_text)。"""
-    rows = frame.locator("tr").filter(has_text=job_name)
-    result = []
-    try:
-        count = rows.count()
-    except Exception:
-        return result
-    for index in range(count):
-        row = rows.nth(index)
-        try:
-            if not row.is_visible():
-                continue
-            text = " ".join(row.inner_text(timeout=1000).split())
-        except Exception:
-            continue
-        if job_name in text:
-            result.append((row, text))
-    return result
-
-
-def _find_job_row(frame, job_no):
-    """定位作业号对应的可见行，返回 (row, row_text, state)。"""
-    rows = frame.locator("tr").filter(has_text=job_no)
-    try:
-        count = rows.count()
-    except Exception:
-        return None, None, None
-    pending = None
-    for index in range(count):
-        row = rows.nth(index)
-        try:
-            if not row.is_visible():
-                continue
-            text = " ".join(row.inner_text(timeout=1000).split())
-        except Exception:
-            continue
-        if job_no not in text:
-            continue
-        if any(k in text for k in JOB_DONE_KEYWORDS):
-            return row, text, "done"
-        if any(k in text for k in JOB_FAILED_KEYWORDS):
-            if pending is None:
-                pending = (row, text, "failed")
-        elif pending is None:
-            pending = (row, text, "pending")
-    return pending if pending else (None, None, None)
-
-
-def _choose_row_download_link(row, link_name):
-    """只在指定作业行内挑选可见且尺寸有效的下载链接，优先名称完全匹配。"""
-    try:
-        links = row.get_by_role("link", name=link_name)
-    except Exception:
-        return None
-    target_name = _normalize_label(link_name)
-    fallback = None
-    for index in range(links.count()):
-        link = links.nth(index)
-        try:
-            if not link.is_visible():
-                continue
-            box = link.bounding_box()
-            if not box or box["width"] <= 0 or box["height"] <= 0:
-                continue
-            try:
-                text = _normalize_label(link.inner_text(timeout=1000))
-            except Exception:
-                text = ""
-            if text == target_name:
-                return link
-            if fallback is None:
-                fallback = link
-        except Exception:
-            continue
-    return fallback
-
-
-def _completed_job_link(frame, job_no, link_name):
-    """在作业号对应的完成行中取下载链接，返回 (link, row_text, state)。"""
-    row, row_text, state = _find_job_row(frame, job_no)
-    if row is None or state != "done":
-        return None, row_text, state
-    link = _choose_row_download_link(row, link_name)
-    if link is None:
-        return None, row_text, state
-    return link, row_text, state
 
 
 def _requery_submitted_jobs(frame, job_name, timeout=1500):
@@ -663,27 +579,18 @@ def _wait_latest_job_completed(frame, timeout,
                                poll_seconds=JOB_STATUS_POLL_SECONDS,
                                job_name=JOB_NAME,
                                link_name=OUTPUT_LINK_NAME):
-    """等“已提交作业”最新一行变为完成，返回该行可下载的链接。
-
-    下载链接限定在作业号对应的完成行内选取；刷新后识别到完成先等待
-    1 秒，再重新定位同一作业行确认完成且链接仍有效后返回。
-    """
+    """等“已提交作业”最新一行变为完成，返回该行可下载的链接。"""
+    links = frame.get_by_role("link", name=link_name)
     deadline = time.monotonic() + timeout / 1000
-    job_no = None
-    first_row = ""
-    while job_no is None:
-        for _, row_text in _visible_job_rows(frame, job_name):
-            number = _job_number(row_text)
-            if number is not None:
-                job_no = number
-                first_row = row_text
-                break
-        if job_no is not None:
-            break
+    while links.count() == 0:
         if time.monotonic() >= deadline:
             raise PlaywrightTimeoutError(f"{timeout} 毫秒内“已提交作业”列表仍为空白")
         time.sleep(0.5)
 
+    first_row = _row_text(links.first)
+    job_no = _job_number(first_row)
+    if job_no is None:
+        raise RuntimeError(f"无法从最新作业行解析作业号：{first_row!r}")
     logger.info(f"本次提交的作业号：{job_no}；当前状态：{first_row}")
 
     poll_deadline = time.monotonic() + poll_seconds
@@ -692,30 +599,23 @@ def _wait_latest_job_completed(frame, timeout,
     while True:
         if requery:
             _requery_submitted_jobs(frame, job_name)
-            # 给网格刷新留出时间，避免刚回车就按旧 DOM 定位。
-            time.sleep(1)
 
-        target, row_text, state = _completed_job_link(frame, job_no, link_name)
-        if row_text:
-            last_row = row_text
+        target = None
+        for index in range(links.count()):
+            link = links.nth(index)
+            row = _row_text(link)
+            if job_no in row:
+                last_row = row
+                target = link
+                break
 
-        if state == "failed":
-            raise RuntimeError(f"作业 {job_no} 状态异常：{last_row}")
-
-        if target is not None:
-            logger.info(
-                f"作业 {job_no} 已完成，等待 {JOB_DONE_CLICK_DELAY_SECONDS} 秒后"
-                f"重新确认下载链接：{last_row}"
-            )
+        if target is not None and any(k in last_row for k in JOB_DONE_KEYWORDS):
+            logger.info(f"作业 {job_no} 已完成：{last_row}")
             time.sleep(JOB_DONE_CLICK_DELAY_SECONDS)
-            target, row_text, state = _completed_job_link(frame, job_no, link_name)
-            if row_text:
-                last_row = row_text
-            if state == "failed":
-                raise RuntimeError(f"作业 {job_no} 状态异常：{last_row}")
-            if target is not None:
-                logger.info(f"已确认作业 {job_no} 的下载链接：{last_row}")
-                return target
+            return target
+
+        if any(k in last_row for k in JOB_FAILED_KEYWORDS):
+            raise RuntimeError(f"作业 {job_no} 状态异常：{last_row}")
 
         if time.monotonic() >= poll_deadline:
             raise PlaywrightTimeoutError(
